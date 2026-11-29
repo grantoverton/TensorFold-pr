@@ -230,3 +230,27 @@ test "Inkling 2 thinking budget: structured output starts after the forced think
     const body = try budgetGrammarBody(a, ",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"r\",\"schema\":{\"type\":\"object\"}}}");
     try expectBudgetGrammar(a, "{\"city\":\"Paris\"}<|end_message|>", body);
 }
+
+test "Inkling 2 thinking budget: with tools offered, a call written after the forced thinking end is still a call" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // tool_choice auto has no grammar to trim the close: it ends only the thought, the next message is the model's
+    const raw = "<|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"lookup\",\"args\":{\"q\":1}}<|end_message|>";
+    const body = try budgetGrammarBody(a, h.lookup ++ ",\"tool_choice\":\"auto\"");
+    const answer = try h.encodeReply(a, raw);
+    const reply = try std.mem.concat(a, u32, &.{ &.{64}, answer, &.{2} });
+    const expected = try std.mem.concat(a, u32, &.{ &.{try h.control(a, "<|end_message|>")}, answer, &.{2} });
+    for ([_]bool{ false, true }) |stream| {
+        try body.object.put(a, "stream", .{ .bool = stream });
+        for ([_]usize{ 1, 2, 3, 256 }) |stride| {
+            const got = try h.askLaneBody(a, "release", reply, body, stream, stride);
+            try t.expectEqualStrings("lookup", got.names);
+            try t.expectEqualStrings("{\"q\":1}", got.arguments);
+            try t.expectEqualStrings("", got.content);
+            try t.expectEqualStrings("tool_calls", got.finish);
+            try t.expectEqual(@as(i64, 0), got.rejected);
+            try expectTokenIds(a, got, expected);
+        }
+    }
+}
