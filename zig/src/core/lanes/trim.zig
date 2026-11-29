@@ -33,6 +33,12 @@ pub const Trim = struct {
         choose: *const fn (ptr: *anyopaque, windows: []const Window, alone: bool, arena: Allocator, out: []Choice) anyerror!void,
         /// Every window's commit, in plan order (a shared round's windows one after the other).
         commit: *const fn (ptr: *anyopaque, c: Commit) anyerror!void,
+        /// Optional next-round per-stream draft budget selector (null keeps the built-in depth rule).
+        budgets: ?*const fn (ptr: *anyopaque, streams: []const *Stream, copy_ahead: []const bool, max_depth: u32, batch_rows: u32, out: []i64) anyerror!void = null,
+        /// Optional completed-round duration observer for online cost-model updates.
+        observe_round: ?*const fn (ptr: *anyopaque, streams: u32, rows: u32, drafted_lanes: u32, round_ms: f64) void = null,
+        /// Optional stream release notification so custom controllers drop per-stream state.
+        release: ?*const fn (ptr: *anyopaque, stream: *Stream) void = null,
     };
 
     pub fn choose(t: Trim, windows: []const Window, alone: bool, arena: Allocator, out: []Choice) !void {
@@ -40,6 +46,18 @@ pub const Trim = struct {
     }
     pub fn commit(t: Trim, c: Commit) !void {
         return t.vtable.commit(t.ptr, c);
+    }
+    pub fn hasBudgets(t: Trim) bool {
+        return t.vtable.budgets != null;
+    }
+    pub fn chooseBudgets(t: Trim, streams: []const *Stream, copy_ahead: []const bool, max_depth: u32, batch_rows: u32, out: []i64) !void {
+        return t.vtable.budgets.?(t.ptr, streams, copy_ahead, max_depth, batch_rows, out);
+    }
+    pub fn observeRound(t: Trim, streams: u32, rows: u32, drafted_lanes: u32, round_ms: f64) void {
+        if (t.vtable.observe_round) |f| f(t.ptr, streams, rows, drafted_lanes, round_ms);
+    }
+    pub fn release(t: Trim, stream: *Stream) void {
+        if (t.vtable.release) |f| f(t.ptr, stream);
     }
 };
 

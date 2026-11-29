@@ -47,12 +47,25 @@ pub const Why = struct {
 /// One attention geometry: sliding layers read the `swa_*` keys, global layers the plain ones.
 pub const Heads = struct { q: u32, kv: u32, dim: u32 };
 
-/// The fixed loop schedule: all layers once, then only the core on each later pass.
+/// The fewest and the most core passes a variable-loop checkpoint runs.
+pub const varloop_min_passes = 1;
+pub const varloop_max_passes = 5;
+
+/// The loop schedule: all layers once, then only the core on each later pass.
 pub const Loop = struct {
     core_start: u32, // inclusive physical layer id
     core_end: u32, // exclusive physical layer id
-    passes: u32,
+    passes: u32, // core passes this plan runs: num_passes, or what --loops put in its place
     gate_rank: u32,
+    /// is_varloop: trained at 1 to 5 passes, so withLoops may choose the count.
+    varloop: bool = false,
+    /// The checkpoint's own num_passes once withLoops replaces passes; null otherwise.
+    stored_passes: ?u32 = null,
+
+    /// Whether passes differs from the checkpoint's stored count (drafter taps require stored count).
+    pub fn overridden(l: Loop) bool {
+        return if (l.stored_passes) |stored| stored != l.passes else false;
+    }
 };
 
 pub const Text = struct {
@@ -127,7 +140,7 @@ pub const Vision = struct {
 };
 
 /// Checkpoint quantization declared by config.json: official ModelOpt NVFP4 or a kortexa EXL3 pack.
-pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1 };
+pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1 };
 
 pub const Config = struct {
     text: Text,
@@ -236,13 +249,23 @@ fn layerTypes(o: std.json.ObjectMap, layers: u32, why: *Why) !void {
 }
 
 fn parseLoop(o: std.json.ObjectMap, layers: u32, block: u32, why: *Why) !Loop {
-    const l: Loop = .{
+    var l: Loop = .{
         .core_start = try index(o, "core_start", why),
         .core_end = try int(o, "core_end", why),
         .passes = try int(o, "num_passes", why),
         .gate_rank = try int(o, "gate_rank", why),
     };
-    try fixed(o, "is_varloop", false, why);
+    if (o.get("is_varloop")) |v| {
+        if (v != .bool) {
+            why.set("loop_config's is_varloop is not true or false", .{});
+            return error.BadConfig;
+        }
+        l.varloop = v.bool;
+    }
+    if (l.varloop and l.passes > varloop_max_passes) {
+        why.set("a varloop checkpoint runs {d} to {d} core passes: num_passes is {d}", .{ varloop_min_passes, varloop_max_passes, l.passes });
+        return error.Unsupported;
+    }
     if (l.core_start == 0 or l.core_start >= l.core_end or l.core_end > layers) {
         why.set("loop_config core range {d}..{d} must start after layer 0, be nonempty and fit inside the {d} physical layers", .{ l.core_start, l.core_end, layers });
         return error.Layout;
@@ -409,15 +432,23 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
     };
     const method = text(q, "quant_method") orelse "";
     if (std.ascii.eqlIgnoreCase(method, "exl3")) {
+        const fmt = text(q, "format") orelse "";
+        if (std.mem.eql(u8, fmt, "kortexa-inkling2-exl3-v1")) {
+            if (!small) {
+                why.set("quantization_config: kortexa-inkling2-exl3-v1 is admitted for Inkling 2 Small only", .{});
+                return error.Quant;
+            }
+            return .exl3_kortexa_v1;
+        }
+        if (!small and (fmt.len == 0 or std.mem.eql(u8, fmt, "inkling2-mini-exl3-v1"))) {
+            return .exl3_mini_v1;
+        }
         if (!small) {
             why.set("quantization_config: kortexa-inkling2-exl3-v1 is admitted for Inkling 2 Small only", .{});
             return error.Quant;
         }
-        if (!std.mem.eql(u8, text(q, "format") orelse "", "kortexa-inkling2-exl3-v1")) {
-            why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
-            return error.Quant;
-        }
-        return .exl3_kortexa_v1;
+        why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
+        return error.Quant;
     }
     const ok = std.ascii.eqlIgnoreCase(method, "modelopt") and
         std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4");
@@ -475,5 +506,27 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         .eos = eos,
         .image_token = image,
         .quant = quant,
+    };
+}
+
+pub const LoopsError = error{ LoopsNeedVarloop, BadLoops };
+
+/// The same checkpoint planned for `loops` core passes (--loops); only variable-loop checkpoints allow overrides.
+pub fn withLoops(c: Config, loops: u32) LoopsError!Config {
+    var out = c;
+    const l = if (out.text.loop) |*lp| lp else return error.LoopsNeedVarloop;
+    if (!l.varloop) return error.LoopsNeedVarloop;
+    if (loops < varloop_min_passes or loops > varloop_max_passes) return error.BadLoops;
+    const stored = l.stored_passes orelse l.passes;
+    l.stored_passes = stored;
+    l.passes = loops;
+    return out;
+}
+
+/// The sentence an opener publishes when `withLoops` refuses.
+pub fn loopsRefusal(err: LoopsError) []const u8 {
+    return switch (err) {
+        error.LoopsNeedVarloop => "inkling2_loop: the model has exactly three core passes; --loops cannot override them",
+        error.BadLoops => std.fmt.comptimePrint("inkling2_loop: --loops takes {d} to {d} core passes for a varloop checkpoint", .{ varloop_min_passes, varloop_max_passes }),
     };
 }

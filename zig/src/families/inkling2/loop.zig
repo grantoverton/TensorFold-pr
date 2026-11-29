@@ -8,6 +8,8 @@ pub fn validateLoad(c: *const config.Config, rank: usize, images: bool) !void {
     if (images) return error.Inkling2LoopTextOnly;
     const lp = c.text.loop orelse return error.Inkling2LoopRequired;
     if (lp.gate_rank != 64) return error.UnsupportedLoopGateRank;
+    // The variable-loop checkpoint is served and tested on Metal; this host's CUDA forward has not run it.
+    if (lp.varloop) return error.Inkling2VarloopMetalOnly;
 }
 
 pub const SnapshotSlot = struct {

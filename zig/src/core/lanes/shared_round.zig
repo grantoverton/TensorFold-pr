@@ -66,7 +66,25 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
     const budgets = try a.alloc(i64, heads.items.len);
     if (calibration)
         @memset(budgets, 0)
-    else if (e.cfg.allocate_shared_drafts)
+    else if (e.trim != null and e.trim.?.hasBudgets()) blk: {
+        const hs = try a.alloc(*Stream, heads.items.len);
+        const cp = try a.alloc(bool, heads.items.len);
+        for (heads.items, hs, cp) |i, *st_out, *copy_out| {
+            const s = plans[i].stream;
+            st_out.* = s;
+            copy_out.* = s.finished or s.paused or s.force.items.len > 0 or (try win.copyProposal(e, s)).tokens.len > 0;
+        }
+        try e.trim.?.chooseBudgets(hs, cp, e.cfg.most_drafts, e.cfg.batch_rows, budgets);
+        const chain_cap = if (e.cfg.shared_mtp_cap > 0) e.cfg.shared_mtp_cap else e.cfg.most_drafts;
+        for (heads.items, budgets) |i, *d| {
+            const s = plans[i].stream;
+            const cap = if (e.backend.vtable.draft_capacity) |cap_fn| cap_fn(e.backend.ptr, s) else e.cfg.most_drafts;
+            const room: u32 = @intCast(@max(0, s.draftRoom() - 1));
+            const lim: i64 = @intCast(@min(cap, chain_cap, e.cfg.most_drafts, room));
+            d.* = std.math.clamp(d.*, 0, lim);
+        }
+        break :blk;
+    } else if (e.cfg.allocate_shared_drafts)
         try @import("shared_drafts.zig").budgets(e, plans, heads.items, budgets)
     else if (independent)
         try e.rule.budgetsFor(whos, win.probe(e), sampled, budgets, plans.len)
@@ -107,6 +125,18 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
             try e.rule.observeSharedPrice(@intCast(plans.len), total, ms, sampled, head_ms, plain, calibration);
         }
         try e.rule.observeOverhead(@intCast(plans.len), total, ms, sampled, e.rule.headMs(budgets));
+        if (e.trim) |t| {
+            var steady = true;
+            for (plans) |p| if (p.stream.rounds <= 1) {
+                steady = false;
+                break;
+            };
+            if (steady) {
+                var drafted_lanes: u32 = 0;
+                for (budgets) |d| drafted_lanes += @intFromBool(d > 0);
+                t.observeRound(@intCast(plans.len), @intCast(total), drafted_lanes, ms);
+            }
+        }
     }
     if (e.backend.round_observer != null) e.backend.observed(paths);
 }

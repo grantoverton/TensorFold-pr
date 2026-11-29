@@ -35,7 +35,23 @@ pub fn knownDrafter(config: json.Value) ?[]const u8 {
 /// The drafter's directory and the name it was given; `automatic` when serve took it from the table by itself.
 pub const Selection = struct { dir: ?[]const u8 = null, name: ?[]const u8 = null, automatic: bool = false };
 
-/// --drafter as given (none: no drafter), else the target's known drafter when local files hold it; null: `problem`.
+fn bundledInklingDrafter(a: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, target: []const u8) !?Selection {
+    if (env) |map| if (map.get("TF_INK_AUTO_DRAFTER")) |v| if (std.mem.eql(u8, v, "0")) return null;
+    for ([_][]const u8{ "drafter", "dflash2" }) |sub| {
+        const dir = try std.fs.path.join(a, &.{ target, sub });
+        const bytes = @import("checkpoint_config").optional(a, io, dir) orelse continue;
+        const parsed = try json.parse(a, bytes);
+        if (parsed != .ok) continue;
+        const df = parsed.ok.get("dflash_config") orelse continue;
+        if (df != .object) continue;
+        const weights = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
+        _ = std.Io.Dir.cwd().statFile(io, weights, .{}) catch continue;
+        return .{ .dir = dir, .name = sub, .automatic = true };
+    }
+    return null;
+}
+
+/// --drafter as given (none: no drafter), else a bundled sidecar or known local drafter; null: `problem`.
 pub fn select(a: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, target: []const u8, explicit: ?[]const u8, no_drafts: bool, backend: []const u8, problem: *[]const u8) !?Selection {
     if (explicit) |name| {
         if (std.mem.eql(u8, name, "none")) return .{};
@@ -47,6 +63,9 @@ pub fn select(a: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ
     const bytes = @import("checkpoint_config").optional(a, io, target) orelse return .{};
     const parsed = try json.parse(a, bytes);
     if (parsed != .ok) return .{};
+    if (modelType(parsed.ok)) |mt| if (std.mem.eql(u8, mt, "inkling2_loop")) {
+        if (try bundledInklingDrafter(a, io, env, target)) |bundled| return bundled;
+    };
     const name = knownDrafter(parsed.ok) orelse return .{};
     var uncached: []const u8 = "";
     const dir = try hub.resolve(a, io, env, name, &uncached) orelse return .{};

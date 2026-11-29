@@ -141,7 +141,7 @@ pub const flags = [_]Flag{
     // the CUDA CLI's own: the GPU ordinal, and whole prompt chunks a call runs as staggered segments
     .{ .name = "--device", .native = cuda_build },
     .{ .name = "--segments", .native = cuda_build },
-    .{ .name = "--loops", .native = cuda_build }, // a looped model's recurrent passes (Dory: 1 to 4)
+    .{ .name = "--loops", .native = true }, // a looped model's passes (Dory on CUDA: 1 to 4; a varloop Inkling 2 on Metal: 1 to 5)
     // the native server's own: shared prompt states (a harness) kept on disk for later sessions and servers
     .{ .name = "--learn", .kind = .store_true, .native = true },
     .{ .name = "--learn-dir", .path = true, .native = true },

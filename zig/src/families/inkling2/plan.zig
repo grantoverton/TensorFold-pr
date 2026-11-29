@@ -104,3 +104,35 @@ pub fn build(c: *const config.Text, prec: []const Precision) error{PrecisionCoun
     }
     return p;
 }
+
+pub const ReadoutError = error{ReadoutPass};
+
+/// Readout plan after `r` core passes, preserving earlier prelude and coda visit slots.
+pub fn readout(p: *const Plan, r: u32) ReadoutError!Plan {
+    var passes: u32 = 0;
+    for (p.visits[0..p.n_visits]) |v| passes = @max(passes, v.pass);
+    if (r == 0 or r > passes) return error.ReadoutPass;
+    var out = p.*;
+    out.n_visits = 0;
+    for (p.visits[0..p.n_visits]) |v| if (v.pass <= r) {
+        out.visits[out.n_visits] = v;
+        out.n_visits += 1;
+    };
+    return out;
+}
+
+/// 2DSD slice A drafter tap layers (0-based physical layers).
+pub const slice_tap_layers = [_]u32{ 2, 7, 12, 17, 22 };
+
+/// Visit indices whose inputs feed the 2DSD slice-A drafter taps at the plan's last core pass.
+pub fn sliceTapVisits(p: *const Plan) error{SliceTapLayer}![slice_tap_layers.len]u32 {
+    var last: u32 = 0;
+    for (p.visits[0..p.n_visits]) |v| last = @max(last, v.pass);
+    var out: [slice_tap_layers.len]u32 = undefined;
+    for (slice_tap_layers, &out) |layer, *o| {
+        o.* = for (p.visits[0..p.n_visits], 0..) |v, i| {
+            if (v.layer == layer and (v.pass == 0 or v.pass == last)) break @intCast(i);
+        } else return error.SliceTapLayer;
+    }
+    return out;
+}

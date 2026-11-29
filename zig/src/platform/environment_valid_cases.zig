@@ -423,4 +423,4 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_MAX_PDF_PAGES", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_PHASE_TRACE", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_PHASE_TRACE", .raw = "1", .n = 1 },
-};
+} ++ @import("environment_inkling2_valid.zig").cases(Case);

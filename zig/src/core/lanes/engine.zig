@@ -220,15 +220,22 @@ pub const Engine = struct {
         if (o.path.len < rows or plan.parents != null or e.backend.keep_full_lone) try e.backend.keep(&windows, &.{o.path});
         const held_levels = s.held_levels;
         const timed_copy = e.cfg.family_mtp and s.drafts and @import("lone_copy.zig").records(e, s, plan.kind);
-        const verified: ?f64 = if (timed_copy) e.clock.elapsedMs(.cost) else null;
+        const verified: ?f64 = if (timed_copy) e.clock.elapsedMs(.cost) else null; // its read moves before the head drafts
+        var trim_budget: ?i64 = null;
         if (e.cfg.family_mtp and s.drafts) {
+            if (e.trim) |t| if (t.hasBudgets()) {
+                const copy_hit = if (e.cfg.root_copies) (try win.copyProposal(e, s)).tokens.len > 0 else false;
+                var b_out: [1]i64 = .{0};
+                try t.chooseBudgets(&.{s}, &.{copy_hit}, e.cfg.most_drafts, e.cfg.batch_rows, &b_out);
+                trim_budget = b_out[0];
+            };
             if (early and o.cut == null) {
                 var w = win.who(s);
-                const d: u32 = @intCast(try e.rule.headDepth(&w, null, win.probe(e)));
+                const d: u32 = @intCast(try e.rule.headDepth(&w, trim_budget, win.probe(e)));
                 try e.askDrafts(&.{.{ .stream = s, .follow = o.follow, .rows = o.path, .start = plan.position, .position = s.cache_len + 1, .depth = d, .early = true }});
             } else {
                 if (early) if (e.backend.vtable.unspeculate) |undo| try undo(e.backend.ptr, s);
-                try e.draftLate(s, plan.position, o.follow, o.path, null);
+                try e.draftLate(s, plan.position, o.follow, o.path, trim_budget);
             }
             if (e.cfg.timed and (plan.kind == .head or (plan.kind == .none and e.cfg.plain_guard))) {
                 const ms = e.clock.elapsedMs(.cost);
@@ -237,6 +244,10 @@ pub const Engine = struct {
                 try e.rule.observeCost(@intCast(rows - 1), ms, first, win.who(s));
                 lone_costs.observe(s, plan.cost_probe_rows, rows, ms);
             }
+            if (e.cfg.timed and s.rounds > 1) if (e.trim) |t| {
+                const drafted_n: u32 = if (trim_budget) |b| @intFromBool(b > 0) else @intFromBool(plan.kind == .head);
+                t.observeRound(1, @intCast(rows), drafted_n, e.clock.elapsedMs(.cost));
+            };
         }
         if (e.cfg.copy_guard) try @import("lone_copy.zig").time(e, s, plan.kind, rows, verified);
         if (e.cfg.timed and s.graft_room != null and s.rounds > 1) {
@@ -534,6 +545,7 @@ pub const Engine = struct {
         if (e.cfg.lone_cost_tile > 0) lone_costs.keep(e.gpa, lone_costs.slot(&e.lone_kept, s), s) catch {};
         if (e.cfg.copy_guard) @import("lone_copy.zig").keep(e, s);
         if (s.inflight) |h| _ = e.backend.read(h) catch 0; // the handle frees the backend's ring slot
+        if (e.trim) |t| t.release(s);
         s.dropRoundState(e.gpa);
         e.backend.release(s);
     }

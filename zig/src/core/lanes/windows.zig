@@ -388,8 +388,26 @@ fn trimmed(e: *Engine, plans: []Plan, t: trim.Trim) !void {
             try cut.selected(a, p, nodes);
             p.tokens = sub.tokens;
             p.parents = if (accept.isChain(try accept.rowParents(a, 1 + sub.tokens.len, sub.parents))) null else sub.parents;
-        } else try cut.prefix(a, p, c.count);
+        } else {
+            const room: u32 = @intCast(@max(0, p.stream.draftRoom() - 1));
+            try cut.prefix(a, p, @min(c.count, room));
+        }
         if (p.count() == 0) p.kind = .none;
+    }
+    var total_rows: usize = 0;
+    for (plans) |p| total_rows += 1 + p.count();
+    const row_cap = @max(plans.len, e.cfg.batch_rows);
+    while (total_rows > row_cap) {
+        var victim: ?usize = null;
+        for (plans, 0..) |p, idx| {
+            if (p.kind == .forced or p.count() == 0 or p.parents != null) continue;
+            if (victim == null or plans[idx].count() > plans[victim.?].count()) victim = idx;
+        }
+        const vi = victim orelse break;
+        const next_c = plans[vi].count() - 1;
+        try cut.prefix(a, &plans[vi], @intCast(next_c));
+        if (plans[vi].count() == 0) plans[vi].kind = .none;
+        total_rows -= 1;
     }
 }
 

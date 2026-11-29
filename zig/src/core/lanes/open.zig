@@ -144,6 +144,12 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
 
 /// The first drafts' depth for `reach`.
 pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
+    if (e.trim) |t| if (t.hasBudgets()) {
+        var b_out: [1]i64 = .{0};
+        try t.chooseBudgets(&.{s}, &.{false}, e.cfg.most_drafts, e.cfg.batch_rows, &b_out);
+        const cap: i64 = @max(1, s.draftRoom() - 1);
+        return @intCast(@min(@max(@as(i64, 0), b_out[0]), cap));
+    };
     var who = win.who(s);
     const d = if (reach == .head and e.cfg.node_probabilities) try e.rule.headDepth(&who, null, win.probe(e)) else try e.rule.depth(who);
     return @intCast(if (e.cfg.shared_mtp_cap > 0 and e.live.items.len > 0) @min(d, e.cfg.shared_mtp_cap) else d); // joins a shared round

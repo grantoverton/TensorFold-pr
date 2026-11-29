@@ -144,10 +144,15 @@ pub const Rule = struct {
     /// Measured round time when there is one, else the load-time forward cost plus head steps.
     pub fn roundCost(r: *Rule, drafts: i64, who: ?Who) !?f64 {
         const table = try r.costs(who);
+        return r.roundCostIn(table, drafts, r.plain_guard);
+    }
+
+    /// roundCost on `table`; `with_floor`: an untimed depth also pays the least excess a timed round's row showed.
+    pub fn roundCostIn(r: *const Rule, table: *const Table, drafts: i64, with_floor: bool) ?f64 {
         if (table.get(drafts)) |v| return v;
         const forward = r.family_costs.get(drafts + 1) orelse return null;
         var modeled = forward + r.draftHeadMs(drafts);
-        if (r.plain_guard) {
+        if (with_floor) {
             // untimed: its model plus the least time a row of a timed round took beyond its model
             var least: ?f64 = null;
             for (table.slots, 0..) |slot, d| {
@@ -562,8 +567,5 @@ test {
     _ = @import("shared_price_learning_test.zig");
     _ = @import("shared_price_8_test.zig");
     _ = @import("shared_price_modes_test.zig");
-}
-
-test {
     _ = @import("shared_step_test.zig");
 }

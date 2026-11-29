@@ -282,7 +282,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_INDEX_SPLIT", .scope = .glm, .kind = .u32, .forms = "a whole prompt position from 0 to 4294967295 (split from that position; 0 never splits; default 2048)" },
 };
 
-pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules;
+pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule) ++ @import("environment_inkling2_decode.zig").rules(Rule) ++ @import("environment_inkling2_prefill.zig").rules(Rule) ++ @import("environment_inkling2_exl3.zig").rules(Rule);
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) {
@@ -357,6 +357,7 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     if (r.kind == .mib and n > std.math.maxInt(usize) / (1 << 20)) return error.InvalidEnvironment;
     if (r.kind == .prompt and (n < 128 or n > 2048 or n % 16 != 0)) return error.InvalidEnvironment;
     if (std.mem.eql(u8, name, "TF_ROCE_GID_INDEX") and n > std.math.maxInt(c_int)) return error.InvalidEnvironment;
+    if (std.mem.eql(u8, name, "TF_INK_DECODE_CHUNK_MAX") and n > 0 and n < 64) return error.InvalidEnvironment;
     return n;
 }
 
@@ -398,6 +399,11 @@ pub fn describe(a: std.mem.Allocator, name: []const u8, raw: []const u8) ![]cons
 
 /// A registered setting's raw text, for readers that parse it against runtime bounds the table cannot name.
 pub fn rawText(name: [:0]const u8) ?[]const u8 {
+    return sys.getenv(name);
+}
+
+/// A registered setting sentinel-terminated text for C path APIs.
+pub fn rawZ(name: [:0]const u8) ?[:0]const u8 {
     return sys.getenv(name);
 }
 
@@ -512,6 +518,7 @@ test {
     _ = @import("environment_flashnext_test.zig");
     _ = @import("environment_kv_test.zig");
     _ = @import("environment_kolibri_test.zig");
+    _ = @import("environment_inkling2_test.zig");
 }
 test {
     _ = @import("environment_prefill_test.zig");

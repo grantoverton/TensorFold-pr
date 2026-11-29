@@ -143,6 +143,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
     }
+    if (o.loops != null and !takesLoops(o.model_type)) {
+        problem.* = loops_refusal;
+        return null;
+    }
     if (std.mem.eql(u8, o.model_type, "fish_omni")) return @import("drama_open.zig").openMetal(a, gpa, io, o, problem);
     if (o.cfg_enabled or o.cfg_batched) {
         problem.* = "--cfg-* guidance requires a Drama 3 speech model";
@@ -304,6 +308,14 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h, .halt = Host.halt };
 }
 
+/// --loops chooses a variable-loop Inkling 2 checkpoint's core passes; no other Metal engine runs a looped model.
+const loops_refusal = "--loops sets a variable-loop Inkling 2 checkpoint's core passes: this Metal engine runs no looped model; serve without it";
+
+/// Inkling 2 Mini checks --loops against loop_config; Kimi and Qwen3 refuse it directly.
+fn takesLoops(model_type: []const u8) bool {
+    for ([_][]const u8{ "inkling2_loop", "kimi_k3", "kimi_k31", "qwen3" }) |t| if (std.mem.eql(u8, model_type, t)) return true;
+    return false;
+}
 pub const prompt_int8_refusal = "--prompt-precision int8 is the CUDA Qwen3.5 engine's; the Metal engines prompt in bf16: serve without it";
 /// Flash Next's replay engine copies on the GPU from its own history: it reads no Recall record yet.
 const recall_refusal = "--recall drafts from a record in the lane engine's rounds; " ++
@@ -552,6 +564,17 @@ test "--slide is accepted by Nemotron and Qwen3.5/Qwen3.8 and refused by unsuppo
         const why = (try refusal(a, .{ .dir = "d", .model_type = t, .slide = true }, true)) orelse return error.TestExpectedRefusal;
         try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "--slide: {s} checkpoints do not learn on Macs yet", .{t}), why);
     }
+}
+
+test "--loops: Metal refuses it before any load for every family but Inkling 2 Mini, whose checkpoint decides" {
+    for ([_][]const u8{ "qwen3_5", "fish_omni", "nemotron_h", "gemma4", "qwen4", "hy_v4_flash", "lfm3", "unknown" }) |model| {
+        var why: []const u8 = "";
+        const opened = try open(std.testing.allocator, std.testing.allocator, std.testing.io, .{ .dir = "missing-loops-model", .model_type = model, .loops = 2 }, &why);
+        try std.testing.expect(opened == null);
+        try std.testing.expectEqualStrings(loops_refusal, why);
+    }
+    try std.testing.expect(takesLoops("inkling2_loop"));
+    try std.testing.expect(!takesLoops("inkling2"));
 }
 
 test "qwen27 rope policy: --rope-yarn and resolved ceiling refusals" {

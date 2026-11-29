@@ -11,8 +11,9 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             "pub const core_exl3_rows = core_exl3_projection ++ @embedFile(\"exl3_rows.metal\");\n" ++
             "pub const dsv41 = struct {\n    pub const fused = @embedFile(\"segs.h\") ++ @embedFile(\"fused.metal\");\n};\n"),
     });
+    const exl3_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const imports: []const std.Build.Module.Import =
-        &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } };
+        &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "core", .module = exl3_core } };
     const projection = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exl3_projection.zig"),
         .target = target,

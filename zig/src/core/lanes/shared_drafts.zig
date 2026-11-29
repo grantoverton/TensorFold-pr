@@ -6,12 +6,16 @@ const Engine = @import("engine.zig").Engine;
 const depth = @import("depth.zig");
 
 pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: []i64) !void {
+    // the plain switch: a round with this many drafted streams holds none (absorbs still keep lanes current)
+    if (e.rule.plain_streams > 0 and heads.len >= e.rule.plain_streams) return @memset(out, 0);
     const a = e.arena.allocator();
     const fixed = try a.alloc(u32, plans.len);
     const probs = try a.alloc([]const f64, plans.len);
     const neural = try a.alloc(bool, plans.len);
     const sampled = win.anySampled(plans);
     const limits = try costLimits(e, plans, heads, sampled, out);
+    var live_total: usize = 0;
+    for (plans) |p| live_total += @intFromBool(!p.stream.finished and !p.stream.paused);
     var live: usize = 0;
     for (plans, fixed, probs, neural, 0..) |p, *fx, *pr, *head, i| {
         const s = p.stream;
@@ -32,7 +36,8 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         }
         if (!s.drafts) continue;
         const cap = if (e.backend.vtable.draft_capacity) |f| f(e.backend.ptr, s) else e.cfg.most_drafts;
-        const shared = if (e.cfg.shared_drafts > 0) e.cfg.shared_drafts else e.cfg.most_drafts; // Model.shared_drafts
+        const wide_ok = e.cfg.shared_drafts_wide_max_streams > 0 and live_total <= e.cfg.shared_drafts_wide_max_streams;
+        const shared = if (wide_ok) e.cfg.most_drafts else if (e.cfg.shared_drafts > 0) e.cfg.shared_drafts else e.cfg.most_drafts; // Model.shared_drafts
         const chain = if (e.cfg.shared_mtp_cap > 0) e.cfg.shared_mtp_cap else e.cfg.most_drafts; // Model.shared_mtp_cap
         const most = @min(cap, shared, chain, e.cfg.most_drafts, if (limits) |l| l.depths[i] else e.cfg.most_drafts, @as(u32, @intCast(@max(0, s.draftRoom() - 1))));
         if (most == 0) continue;
@@ -189,6 +194,30 @@ test "shared draft prices: plain forced streams cost one row and paused streams 
     try std.testing.expectEqual(@as(i64, 7), out[0]);
 }
 
+test "shared draft budgets: the plain-streams gate holds every drafted head at zero" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const S = @import("stream.zig").Stream;
+    var cfg = try Cfg.Config.init(a, .{ .exact_width = 8, .drafts = 7, .allocate_shared_drafts = true, .plain_streams = 2, .batch_rows = 16 }, 8, 7);
+    defer cfg.deinit(a);
+    var fake: @import("fake.zig").Fake = .{ .gpa = a };
+    defer fake.deinit();
+    var clock: @import("fake.zig").FixedClock = .{};
+    var e = Engine.init(a, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+    var one = try S.init(a, .{ .id = "one", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+    defer one.deinit(a);
+    var two = try S.init(a, .{ .id = "two", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+    defer two.deinit(a);
+    const plans = [_]win.Plan{ .{ .stream = &one, .position = 0, .kind = .none }, .{ .stream = &two, .position = 0, .kind = .none } };
+    var out: [2]i64 = undefined;
+    try budgets(&e, &plans, &.{ 0, 1 }, &out);
+    try std.testing.expectEqualSlices(i64, &.{ 0, 0 }, &out);
+    e.rule.plain_streams = 3; // under the gate the same round prices its drafts again
+    try budgets(&e, &plans, &.{ 0, 1 }, &out);
+    try std.testing.expect(out[0] > 0 and out[1] > 0);
+}
+
 test "shared draft prices: a cut chance tail prices by the rule's rates, not as a measured zero" {
     const a = std.testing.allocator;
     const Cfg = @import("config.zig");
@@ -220,4 +249,40 @@ test "shared draft prices: a cut chance tail prices by the rule's rates, not as 
     try budgets(&e, &.{ cutp, grownp, zerop }, &.{ 0, 1, 2 }, &out);
     try std.testing.expect(out[0] > out[2]); // main's rule prices the cut tail as measured zeros
     try std.testing.expectEqual(out[1], out[0]); // the cut stream prices as the rate continuation
+}
+
+test "shared draft budgets: shared_drafts_wide_max_streams lifts n<=4 to full depth and keeps n>=5 at shared_drafts" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const S = @import("stream.zig").Stream;
+    var cfg = try Cfg.Config.init(a, .{ .exact_width = 8, .drafts = 7, .shared_drafts = 3, .shared_drafts_wide_max_streams = 4, .allocate_shared_drafts = true, .batch_rows = 64 }, 8, 7);
+    defer cfg.deinit(a);
+    var fake: @import("fake.zig").Fake = .{ .gpa = a };
+    defer fake.deinit();
+    var clock: @import("fake.zig").FixedClock = .{};
+    var e = Engine.init(a, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+
+    var s4: [4]S = undefined;
+    var p4: [4]win.Plan = undefined;
+    for (&s4, &p4, 0..) |*s, *pl, i| {
+        s.* = try S.init(a, .{ .id = "s", .prompt = &.{1}, .max_new = 64, .drafts = true });
+        pl.* = .{ .stream = s, .position = 1, .kind = .none };
+        _ = i;
+    }
+    defer for (&s4) |*s| s.deinit(a);
+    var out4: [4]i64 = undefined;
+    try budgets(&e, &p4, &.{ 0, 1, 2, 3 }, &out4);
+    for (out4) |d| try std.testing.expect(d > 3);
+
+    var s5: [5]S = undefined;
+    var p5: [5]win.Plan = undefined;
+    for (&s5, &p5) |*s, *pl| {
+        s.* = try S.init(a, .{ .id = "s", .prompt = &.{1}, .max_new = 64, .drafts = true });
+        pl.* = .{ .stream = s, .position = 1, .kind = .none };
+    }
+    defer for (&s5) |*s| s.deinit(a);
+    var out5: [5]i64 = undefined;
+    try budgets(&e, &p5, &.{ 0, 1, 2, 3, 4 }, &out5);
+    for (out5) |d| try std.testing.expect(d <= 3);
 }

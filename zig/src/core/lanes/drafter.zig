@@ -22,11 +22,13 @@ pub const Facts = struct {
     lane_costs: []const Cost = &.{}, // the same for the lane planner (Model.lane_costs)
     copy_match: i64 = 0, // matching tokens a copy needs beside this drafter's proposals (0: the target's copy_match)
     tree_nodes: u32 = 0, // hold() without lanes grows its own tree of up to `depth` nodes, at most this many (tree, chances)
+    shared_cap: u32 = 0, // optional shared-round depth cap when tree_nodes exceeds a chain's depth (0: off)
     chances: bool = false, // chances() gives each held chain draft's chance: verify rows go by them (Model.granted_depth)
     confidence_floor: ?f64 = null, // with chances: every round drafts the deepest chain and verifies drafts this likely
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     copy_first: bool = false, // a hold costs a pass of its own: none is asked for a stream with a copy ahead
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // that pass's ms by blocks and depth (timed at load)
+    prefill_warm_last_row: bool = false, // true: prefill take() absorbs prompt_len - 1 directly (no follow needed)
 };
 
 /// Target rows [start, start + features.rows) and the token after each; `rows`, when given, picks which to absorb.
@@ -59,6 +61,7 @@ pub const Drafter = struct {
         absorb: *const fn (ptr: *anyopaque, items: []const Absorb) anyerror!void,
         hold: *const fn (ptr: *anyopaque, items: []const Hold) anyerror!void,
         draft_round: ?*const fn (ptr: *anyopaque, absorbs: []const Absorb, holds: []const Hold) anyerror!void = null,
+        absorb_and_hold: ?*const fn (ptr: *anyopaque, absorbs: []const Absorb, holds: []const Hold) anyerror!void = null,
         hold_planned: ?*const fn (*anyopaque, []const Hold) anyerror!void = null,
         clear_proposals: ?*const fn (*anyopaque, *Stream) void = null,
         /// out[i] gets streams[i]'s first out[i].len held drafts (error if fewer); a hold holds exactly its depth.
@@ -89,6 +92,13 @@ pub const Drafter = struct {
             return f(d.ptr, items);
         };
         return d.vtable.hold(d.ptr, items);
+    }
+    pub fn absorbAndHold(d: Drafter, absorbs: []const Absorb, holds: []const Hold) !void {
+        if (d.vtable.absorb_and_hold) |f| {
+            if (d.proposal_head == null or d.proposal_head.?.mode == .legacy) return f(d.ptr, absorbs, holds);
+        }
+        if (absorbs.len > 0) try d.absorb(absorbs);
+        if (holds.len > 0) try d.hold(holds);
     }
     pub fn held(d: Drafter, streams: []const *Stream, out: []const []u32) !void {
         return d.vtable.held(d.ptr, streams, out);

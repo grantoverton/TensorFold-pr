@@ -74,7 +74,6 @@ test "Inkling 2 Mini's config.json parses: 24 weight layers, 48 visits and four 
 }
 
 test "loop layouts the engine does not run are refused by their config key" {
-    try refused(mini, "\"is_varloop\": false", "\"is_varloop\": true", error.Unsupported, "is_varloop must be false");
     try refused(mini, "\"core_start\": 6", "\"core_start\": 0", error.Layout, "must start after layer 0");
     try refused(mini, "\"core_start\": 6", "\"core_start\": 7", error.Layout, "multiples of the 6-layer");
     try refused(mini, "\"core_end\": 18", "\"core_end\": 24", error.Layout, "multiples of the 6-layer");
