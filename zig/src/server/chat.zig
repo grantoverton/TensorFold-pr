@@ -344,6 +344,9 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
             if (budget > 0) request.think_budget = @intCast(@min(budget, std.math.maxInt(u32)));
             request.think_close = srv.think_close;
             request.think_end = srv.think_close_end;
+            // Inkling 2 with tools offered: end only the thought, so the model still picks a call or text next
+            if (input.tools.len > 0 and @import("chat_inkling2.zig").enabled(srv) and srv.think_close.len > 1)
+                request.think_close = srv.think_close[0..1];
         }
         @import("tool_think.zig").apply(&request, srv.config.tool_think_close and srv.info.capability(.thinking_budget) and (fields_mod.flag(f, "tool_call_required") orelse false), srv.think_close, srv.think_close_end);
         // The answer quota is separate only on engines that enforce it.
